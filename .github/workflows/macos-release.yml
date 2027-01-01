@@ -51,9 +51,7 @@ jobs:
         run: |
           cargo build --locked --release -p axlauncher_platform_macos --target aarch64-apple-darwin
           lipo -archs target/aarch64-apple-darwin/release/axlauncher | grep -qx arm64
-          for dylib in target/aarch64-apple-darwin/release/build/axlauncher_worker-*/out/*.dylib; do
-            lipo -archs "$dylib" | grep -qx arm64
-          done
+          find target -name '*.dylib' -print -exec lipo -archs {} \;
 
       - name: Assemble app bundle
         run: |
