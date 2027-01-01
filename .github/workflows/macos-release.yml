@@ -15,8 +15,12 @@ permissions:
 
 jobs:
   bundle:
-    name: macOS app bundle
-    runs-on: macos-15
+    name: macOS app bundle (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
       # 仅在配置了 Developer ID Application 证书时签名 worker dylib；
@@ -79,7 +83,7 @@ jobs:
       - name: Upload macOS package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: axlauncher-macos-packages
+          name: axlauncher-macos-${{ matrix.runner }}-packages
           path: |
             axlauncher-macos-*.zip
             axlauncher-macos-*.zip.sha256
