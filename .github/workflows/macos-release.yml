@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Axolotl Team
 # SPDX-License-Identifier: GPL-3.0-only
 
-# 放到仓库 .github/workflows/macos-release.yml 后，手动触发或在 release.yml 中
-# 增加 `macos: uses: ./.github/workflows/macos-release.yml` 即可构建 macOS 发布包。
+# 放到仓库 .github/workflows/macos-release.yml 后手动触发，即可构建 Apple Silicon
+# 原生包：在 Intel macOS runner 上交叉编译 aarch64-apple-darwin，避免 arm64 runner
+# 在高负载期间的排队失败。
 
 name: macOS release
 
@@ -14,17 +15,11 @@ permissions:
   contents: read
 
 jobs:
-  bundle:
-    name: macOS app bundle (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-26, macos-latest]
-    runs-on: ${{ matrix.runner }}
+  bundle-arm64:
+    name: macOS app bundle (arm64)
+    runs-on: macos-15-intel
     timeout-minutes: 90
     env:
-      # 仅在配置了 Developer ID Application 证书时签名 worker dylib；
-      # 未设置时构建可本机运行的未签名包。
       AXLAUNCHER_MACOS_SIGN_IDENTITY: ${{ secrets.AXLAUNCHER_MACOS_SIGN_IDENTITY }}
     steps:
       - name: Check out workspace
@@ -44,18 +39,28 @@ jobs:
       - name: Install script dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install --profile minimal --component clippy
+      - name: Install pinned Rust toolchain and arm64 target
+        run: |
+          rustup toolchain install --profile minimal --component clippy
+          rustup target add aarch64-apple-darwin
 
-      - name: Build the launcher
-        run: pnpm build:release
+      - name: Build the launcher for Apple Silicon
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+        run: |
+          cargo build --locked --release -p axlauncher_platform_macos --target aarch64-apple-darwin
+          lipo -archs target/aarch64-apple-darwin/release/axlauncher | grep -qx arm64
+          for dylib in target/aarch64-apple-darwin/release/build/axlauncher_worker-*/out/*.dylib; do
+            lipo -archs "$dylib" | grep -qx arm64
+          done
 
       - name: Assemble app bundle
         run: |
           set -euo pipefail
           APP="Axolotl-2.0.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses"
-          cp target/release/axlauncher "$APP/Contents/MacOS/"
+          cp target/aarch64-apple-darwin/release/axlauncher "$APP/Contents/MacOS/"
           cp packaging/macos/Info.plist "$APP/Contents/"
           cp packaging/icons/axolotl-launcher.icns "$APP/Contents/Resources/AppIcon.icns"
           cp frontend/ui/assets/NotoSansSC-OFL.txt "$APP/Contents/Resources/licenses/"
@@ -63,8 +68,7 @@ jobs:
           if [ -n "${AXLAUNCHER_MACOS_SIGN_IDENTITY:-}" ]; then
             codesign --force --options runtime --sign "$AXLAUNCHER_MACOS_SIGN_IDENTITY" "$APP"
           fi
-          ARCH="$(uname -m)"
-          ZIP="axlauncher-macos-${ARCH}.zip"
+          ZIP="axlauncher-macos-arm64.zip"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
           shasum -a 256 "$ZIP" > "${ZIP}.sha256"
 
@@ -72,19 +76,18 @@ jobs:
         if: env.AXLAUNCHER_MACOS_SIGN_IDENTITY != ''
         run: |
           set -euo pipefail
-          ARCH="$(uname -m)"
           APP="Axolotl-2.0.app"
           xcrun notarytool submit "$APP" --keychain-profile "${{ secrets.NOTARYTOOL_KEYCHAIN_PROFILE }}" --wait
           xcrun stapler staple "$APP"
-          ZIP="axlauncher-macos-${ARCH}.zip"
+          ZIP="axlauncher-macos-arm64.zip"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
           shasum -a 256 "$ZIP" > "${ZIP}.sha256"
 
       - name: Upload macOS package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: axlauncher-macos-${{ matrix.runner }}-packages
+          name: axlauncher-macos-arm64-packages
           path: |
-            axlauncher-macos-*.zip
-            axlauncher-macos-*.zip.sha256
+            axlauncher-macos-arm64.zip
+            axlauncher-macos-arm64.zip.sha256
           if-no-files-found: error
