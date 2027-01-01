@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: 2026 Axolotl Team
+# SPDX-License-Identifier: GPL-3.0-only
+
+# 放到仓库 .github/workflows/macos-release.yml 后，手动触发或在 release.yml 中
+# 增加 `macos: uses: ./.github/workflows/macos-release.yml` 即可构建 macOS 发布包。
+
+name: macOS release
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: macOS app bundle
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      # 仅在配置了 Developer ID Application 证书时签名 worker dylib；
+      # 未设置时构建可本机运行的未签名包。
+      AXLAUNCHER_MACOS_SIGN_IDENTITY: ${{ secrets.AXLAUNCHER_MACOS_SIGN_IDENTITY }}
+    steps:
+      - name: Check out workspace
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Install script dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --profile minimal --component clippy
+
+      - name: Build the launcher
+        run: pnpm build:release
+
+      - name: Assemble app bundle
+        run: |
+          set -euo pipefail
+          APP="Axolotl-2.0.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/licenses"
+          cp target/release/axlauncher "$APP/Contents/MacOS/"
+          cp packaging/macos/Info.plist "$APP/Contents/"
+          cp packaging/icons/axolotl-launcher.icns "$APP/Contents/Resources/AppIcon.icns"
+          cp frontend/ui/assets/NotoSansSC-OFL.txt "$APP/Contents/Resources/licenses/"
+          cp frontend/ui/assets/Onest-OFL.txt "$APP/Contents/Resources/licenses/"
+          if [ -n "${AXLAUNCHER_MACOS_SIGN_IDENTITY:-}" ]; then
+            codesign --force --options runtime --sign "$AXLAUNCHER_MACOS_SIGN_IDENTITY" "$APP"
+          fi
+          ARCH="$(uname -m)"
+          ZIP="axlauncher-macos-${ARCH}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+          shasum -a 256 "$ZIP" > "${ZIP}.sha256"
+
+      - name: Notarize and staple (when signing identity is configured)
+        if: env.AXLAUNCHER_MACOS_SIGN_IDENTITY != ''
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          APP="Axolotl-2.0.app"
+          xcrun notarytool submit "$APP" --keychain-profile "${{ secrets.NOTARYTOOL_KEYCHAIN_PROFILE }}" --wait
+          xcrun stapler staple "$APP"
+          ZIP="axlauncher-macos-${ARCH}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+          shasum -a 256 "$ZIP" > "${ZIP}.sha256"
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: axlauncher-macos-packages
+          path: |
+            axlauncher-macos-*.zip
+            axlauncher-macos-*.zip.sha256
+          if-no-files-found: error
